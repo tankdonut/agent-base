@@ -77,6 +77,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      # The runtime's fallback temp dir (openclaw-<uid>): without it the
+      # reconcile silently skips gateway.bind=lan and the published port
+      # stays unreachable. Verified against the pinned image.
+      - /home/node/.cache
     # Resource ceiling. OOM kill exits tini, which trips restart:
     # unless-stopped. Keep the sum of all service limits below host RAM;
     # the pids limit blunts fork runaway from agent-spawned processes.

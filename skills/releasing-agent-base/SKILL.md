@@ -58,10 +58,13 @@ git ls-remote --tags origin 'refs/tags/2026.08.28*'
 ### 2. Bump VERSION (on main, before tagging)
 
 The root `VERSION` file ships in every release and must equal the tag
-verbatim (including any `.N` suffix):
+verbatim (including any `.N` suffix). The Helm chart's `appVersion` is the
+image tag the chart defaults to, so it moves with `VERSION`
+(`tests/helm_chart_test.py` fails the lint job on a mismatch):
 
 ```sh
 echo 2026.08.28 > VERSION
+sed -i 's/^appVersion: ".*"/appVersion: "2026.08.28"/' deploy/helm/agent-base/Chart.yaml
 git commit -am "chore(release): bump version to 2026.08.28"
 git push origin main
 gh run list --branch main --limit 1   # watch to green before tagging
@@ -149,13 +152,14 @@ pre-flight refs script now catches this class before tagging).
 | Hand-writing release notes | The release job generates the digest, pin line, changelog, and provenance command; manual edits break the consumer contract |
 | Tagging a commit not on main | Releases are cut from main; pre-flight catches this |
 | Tagging without the VERSION bump | The release job finds no candidate run for the commit (VERSION never named the tag) and refuses; fix-forward with the bump + next `.N` |
+| Bumping `VERSION` without the chart's `appVersion` | The chart gate fails the candidate run's lint job before any image is built; commit the `Chart.yaml` bump on main, watch green, then tag |
 
 ## Quick reference
 
 | Step | Command |
 | --- | --- |
 | Existing tags | `git tag -l '20*'`; `git ls-remote --tags origin` |
-| Bump version | `echo <tag> > VERSION` → `chore(release): bump version to <tag>` → push main, watch to green |
+| Bump version | `echo <tag> > VERSION` + `appVersion` in `deploy/helm/agent-base/Chart.yaml` → `chore(release): bump version to <tag>` → push main, watch to green |
 | Cut | `git tag -a <tag> -m "agent-base <tag> — <summary>"` → `git push origin <tag>` |
 | Watch | `gh run list --branch <tag> --limit 1` → `gh run watch <run-id> --exit-status` |
 | Failed-job log | `gh run view <run-id> --log-failed` |

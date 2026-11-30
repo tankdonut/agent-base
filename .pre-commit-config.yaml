@@ -8,8 +8,10 @@ repos:
       - id: check-merge-conflict
       - id: check-json
       # Parses every tracked YAML — the compose examples, the litellm
-      # golden config, and the workflow files themselves.
+      # golden config, and the workflow files themselves. The Helm chart's
+      # templates are Go-template text, not YAML.
       - id: check-yaml
+        exclude: ^deploy/helm/agent-base/templates/
 
   # env.example ↔ spec.example.json drift gate: the golden pair must stay
   # in lockstep (container/test_spec.py EnvExampleContract). The spec
@@ -34,6 +36,21 @@ repos:
         language: system
         pass_filenames: false
         files: ^(README\.md|AGENTS\.md|container/AGENTS\.md|docs/.*\.md)$
+
+  # Helm chart gate (deploy/helm/agent-base): helm lint --strict plus the
+  # chart's drift and render tests (tests/helm_chart_test.py). The tests need
+  # PyYAML to read the chart and helm to render it: PyYAML comes from the
+  # hook's own environment, so the repo's suites stay stdlib-only, and a
+  # missing helm skips the renders locally (CI runners ship it).
+  - repo: local
+    hooks:
+      - id: helm-chart
+        name: helm chart (lint + render tests)
+        entry: python3 -m unittest discover -s tests -p "helm_chart_test.py"
+        language: python
+        additional_dependencies: [pyyaml==6.0.4]
+        pass_filenames: false
+        files: ^(deploy/helm/agent-base/.*|tests/helm_chart_test\.py|VERSION|examples/litellm/config\.example\.yaml|container/Dockerfile)$
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6

@@ -10,6 +10,7 @@ host with docker compose; alternative platforms follow.
 | If you are deploying on… | Read | Verdict |
 | --- | --- | --- |
 | Ubuntu + docker compose (default) | this whole document | the supported path |
+| Kubernetes | [Kubernetes](#kubernetes) + the image contract | supported: block PV, one agent per namespace |
 | Raspberry Pi 5/4 (arm64) | [Raspberry Pi](#raspberry-pi) + this document | supported, with caveats |
 | Render / Fly.io | [Render](#render) / [Fly.io](#flyio) | workable; snapshot-based durability |
 | AWS | [AWS](#aws) | EC2+compose cheapest-correct; ECS Fargate viable |
@@ -117,7 +118,7 @@ not a snippet. The directives it locks in, and why:
 | `127.0.0.1:${AGENT_HOST_GATEWAY_PORT:-18789}:18789` publish | remote exposure only ever happens through your TLS proxy |
 | healthcheck re-declared in compose | matches the image HEALTHCHECK explicitly; matters on platforms that ignore image metadata (ECS) and for `--wait` deployments |
 | `stop_grace_period: 11m` | exceeds `AGENT_SHUTDOWN_GRACE` (600s default), so the engine's stop-timeout `SIGKILL` never cuts an automation drain short (docs/standard-agent.md "Graceful shutdown") |
-| `security_opt: [no-new-privileges:true]`, `cap_drop: [ALL]`, `read_only: true`, tmpfs `/tmp` | named volumes already cover every writable path the base needs, so the root filesystem can be immutable and the capability set empty |
+| `security_opt: [no-new-privileges:true]`, `cap_drop: [ALL]`, `read_only: true`, tmpfs `/tmp` + `/home/node/.cache` | named volumes and tmpfs cover every writable path the base needs — `{data}`, `/backups`, and the runtime's `~/.cache` fallback temp dir, without which the reconcile silently skips `gateway.bind=lan` and a published port stays unreachable — so the root filesystem can be immutable and the capability set empty |
 | `deploy.resources.limits` (cpus/memory/pids) | honored by compose v2 outside swarm; an OOM kill exits tini, which trips `restart: unless-stopped`. Keep the sum of all services' limits below host RAM. |
 | `logging: json-file` + rotation | keeps `docker logs --follow` working while bounding disk use |
 
@@ -476,6 +477,45 @@ The contract's hard requirements anywhere: persistent writable storage at
 checking that tolerates a 300s cold start, and deliberate (not automatic)
 image bumps. Prices drift; treat every figure below as orientation, not a
 quote.
+
+### Kubernetes
+
+`deploy/helm/agent-base` is the Helm chart: the gateway Deployment with
+both volumes, the compose hardening baseline, a shutdown that outlasts the
+drain, and the optional LiteLLM sidecar from the upstream `litellm-helm`
+chart in the db-less shape. The chart's README is the operator guide
+(install, storage, exposure, network policy, sidecar); what it carries over
+from the compose file:
+
+| Compose directive | Chart |
+| --- | --- |
+| both named volumes | `persistence.data` and `persistence.backups` claims, `strategy: Recreate`, one replica |
+| `stop_grace_period: 11m` | `shutdownGraceSeconds` (600) sets `AGENT_SHUTDOWN_GRACE`; the pod's termination grace period is derived from it (660s) |
+| healthcheck, 300s start period | `startupProbe` on `/healthz` with a 420s budget (an upgrade boot adds its verified backup); liveness at 30s/10s/3 retries |
+| `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, tmpfs `/tmp` | the pod and container `securityContext`; `/tmp` and `/home/node/.cache` as capped scratch emptyDirs (disk-backed: Memory-backed pages would count against the 2Gi memory limit) |
+| `127.0.0.1` publish behind a TLS proxy | `service.type: ClusterIP`; terminate TLS at an ingress, and never stack basic auth on the same paths |
+| `agent-net` / `model-net` | `networkPolicy.enabled`: the gateway admits the peers you list plus the proxy; the proxy admits only the agent |
+| two env files holding the key pair | one Secret key — the proxy's master key and the agent's `LITELLM_API_KEY` are read from the same `litellm.masterkeySecretName` |
+
+Two things differ from compose. Storage: the image runs as uid 1000 and the
+pod sets `fsGroup: 1000`, which the kubelet applies to CSI volumes that
+support it; a StorageClass that does not (local-path, hostPath) must hand
+over directories already owned by `1000:1000` — the chart README has the
+init-container recipe. And the proxy's Service must be named `litellm`, the
+host the base seeds as `baseUrl`, so one agent per namespace.
+
+```sh
+helm install <project> deploy/helm/agent-base --namespace <project> --create-namespace \
+  --set image.repository=<project image> \
+  --set gatewayAuth.existingSecret=<Secret with OPENCLAW_GATEWAY_TOKEN> \
+  --set litellm.enabled=true --set litellm.masterkeySecretName=litellm-keys \
+  --set 'litellm.environmentSecrets[0]=litellm-keys' \
+  --wait --timeout 8m
+```
+
+`litellm.environmentSecrets` names the Secret that holds the provider keys
+the proxy config references as `os.environ/…` — without it the install goes
+green and every model call fails auth upstream.
 
 ### Render
 

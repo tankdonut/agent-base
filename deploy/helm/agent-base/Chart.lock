@@ -1,0 +1,6 @@
+dependencies:
+- name: litellm-helm
+  repository: oci://ghcr.io/berriai
+  version: 1.109.1
+digest: sha256:64314b1169dcf1c913c06513ea441588c861d81ff36f0f6a077101a54608ce34
+generated: "2026-11-30T13:44:55.402973483Z"
