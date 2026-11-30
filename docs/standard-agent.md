@@ -989,11 +989,13 @@ services:
       - no-new-privileges:true
     cap_drop: [ALL]
     # read_only plus tmpfs keeps the container filesystem immutable;
-    # named volumes already cover every writable path the base needs
-    # ({data}, /backups).
+    # named volumes and tmpfs cover every writable path the base needs
+    # ({data}, /backups, and the runtime's ~/.cache fallback temp dir —
+    # without it the reconcile silently skips gateway.bind=lan).
     read_only: true
     tmpfs:
       - /tmp
+      - /home/node/.cache
 ```
 
 Add egress filtering at the network layer when the agent's outbound

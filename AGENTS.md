@@ -4,9 +4,10 @@
 
 | Task | Command |
 | ----- | ------- |
-| All tests | `./make.sh test` |
+| All tests (container suites + Helm chart gate) | `./make.sh test` |
 | One module | `python3 -m unittest discover -s container -p "test_spec.py"` |
-| Lint (ruff, ruff-format, hadolint, markdownlint, check-yaml + env-example contract) | `./make.sh lint` |
+| Chart gate only (`helm lint --strict` + render tests; needs `helm`, skips its renders without it) | `python3 -m unittest discover -s tests -p "helm_chart_test.py"` |
+| Lint (ruff, ruff-format, hadolint, markdownlint, check-yaml, env-example contract + Helm chart gate) | `./make.sh lint` |
 | Image smoke (CI + local; podman or docker, `SMOKE_ENGINE` override) | `./make.sh smoke` |
 | Build image (date tag default) | `./make.sh build` |
 | Push image | `AGENT_BASE_VERSION=YYYY.MM.DD[.N] ./make.sh push` — refuses implicit tags; same-day follow-up releases use the `.N` run suffix |
@@ -33,6 +34,9 @@ examples/    Image-contract examples: spec.example.json (golden), env.example,
              compose snippets (prod template incl. the LiteLLM sidecar),
              litellm/config.example.yaml (golden proxy config), workspace
              skeletons
+deploy/      Helm chart for the standard agent on Kubernetes: deploy/helm/agent-base
+             (agent Deployment, both volumes, NetworkPolicy; LiteLLM through the
+             vendored upstream litellm-helm chart; gate: tests/helm_chart_test.py)
 VERSION      Release intent: the date tag the next release publishes
 ```
 
@@ -47,6 +51,7 @@ VERSION      Release intent: the date tag the next release publishes
 | Env var contract (base vs project) | `examples/env.example`, `docs/standard-agent.md#environment-contract` |
 | LiteLLM sidecar (model/provider config home) | `docs/standard-agent.md#model-providers-via-litellm`, `examples/litellm/config.example.yaml`, `examples/compose.prod.agent.yml` |
 | Smoke failure | `logs/smoke-*.log` (kept on failure, deleted on success) + `tests/smoke_test.py` |
+| Deploy on Kubernetes | `deploy/helm/agent-base/` — `values.yaml` is the key reference and `README.md` the operator guide (storage, exposure, sidecar, dependency bump); platform notes in `docs/deployment.md#kubernetes` |
 
 ## Code Map
 
@@ -82,6 +87,7 @@ Symbols relative to `container/`.
 - Formatter is `ruff-format` (not black) via pre-commit, alongside ruff, hadolint (`container/Dockerfile` only), markdownlint (`tests/fixtures/***` ignored).
 - CI composes reusable actions from `tankdonut/github-actions` (`pre-commit`, `setup-python-uv`, `ghcr-login`); do not hand-roll equivalents. Exception: the multi-arch image jobs in `.github/workflows/ci.yml` use native per-arch runners + `imagetools` merge — the shared `build-and-publish` workflow hardcodes `ubuntu-latest` and cannot express per-arch builds (and a single multi-platform buildx push drops the HEALTHCHECK via the OCI exporter).
 - Images publish under date tags only (`YYYY.MM.DD`); no `latest` exists; push requires explicit `AGENT_BASE_VERSION`. Promotion also tags per-arch companions (`<tag>-amd64`/`<tag>-arm64`) pointing into the promoted index — immutable like the date tags.
+- The Helm chart (`deploy/helm/agent-base`) is pinned the way the examples are: `Chart.yaml` `appVersion` tracks the root `VERSION` file, the proxy's default routing tracks `examples/litellm/config.example.yaml`, and the vendored `charts/litellm-helm-*.tgz` is pinned by sha256 in `tests/helm_chart_test.py` — the only byte-level guard, since no render-time command consults the lock digest (helm/helm#32133). `helm template`/`install` refuse values that cannot boot (bare base image, no gateway token, sidecar without a master-key Secret, sub-300s startup budget); `helm lint` renders defaults and does not. The proxy Service must stay named `litellm` (the base seeds `http://litellm:4000` as the agent's proxy URL) — `values.schema.json` locks it. Chart templates are Go-template text: `check-yaml` excludes `templates/`.
 
 ## Anti-Patterns
 
@@ -91,6 +97,7 @@ Symbols relative to `container/`.
 - Writing docs to `{data}/docs` — the hard standard is `{data}/workspace/docs`.
 - Editing `AGENTS.md` under `examples/workspace/` or `tests/fixtures/**/workspace/` as project docs — those are shipped agent personas (payload), not repo documentation.
 - Floating image tags; hand-rolled CI steps.
+- Deploying the bare base image through the chart (no `spec.json`), or renaming the proxy Service away from `litellm` — both are render-time refusals, not things to work around.
 - In tests: `from seed_automations import X` — reload discipline requires module-attribute access (`seed_automations.X`).
 
 ## Unique Styles
@@ -119,3 +126,4 @@ Symbols relative to `container/`.
 | Spec schema golden example | `examples/spec.example.json` |
 | Env contract (base vs project vars) | `examples/env.example` |
 | Release procedure | `skills/releasing-agent-base/SKILL.md` |
+| Kubernetes deployment (Helm chart) | `deploy/helm/agent-base/README.md`, `docs/deployment.md#kubernetes` |

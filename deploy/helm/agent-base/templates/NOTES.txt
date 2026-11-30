@@ -1,0 +1,38 @@
+{{ include "agent-base.fullname" . }} is a standard agent: the OpenClaw gateway and
+its boot pipeline, supervised by the image's entrypoint.
+
+  1. Wait for the first boot. Setup, reconcile, and seed run before the
+     gateway listens; the startup probe budgets
+     {{ mul .Values.startupProbe.periodSeconds .Values.startupProbe.failureThreshold }}s:
+
+       kubectl --namespace {{ .Release.Namespace }} rollout status deployment/{{ include "agent-base.fullname" . }} --timeout={{ add (mul .Values.startupProbe.periodSeconds .Values.startupProbe.failureThreshold) 60 }}s
+
+  2. Follow the phased boot log:
+
+       kubectl --namespace {{ .Release.Namespace }} logs deployment/{{ include "agent-base.fullname" . }} -f
+
+  3. Reach the gateway through a port-forward. /healthz answers without a
+     token; every other route needs the token stored in the Secret{{ if .Values.gatewayAuth.existingSecret }} {{ .Values.gatewayAuth.existingSecret }} (key {{ .Values.gatewayAuth.secretKey }}){{ end }}:
+
+       kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ include "agent-base.fullname" . }} 18789:{{ .Values.service.port }}
+       curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18789/healthz
+
+  4. The operator CLI runs inside the pod — OAuth flows (`openclaw mcp login`)
+     write into the live data volume, and verified backups land on the
+     backups volume:
+
+       kubectl --namespace {{ .Release.Namespace }} exec deployment/{{ include "agent-base.fullname" . }} -- openclaw backup create --verify --output /backups
+{{- if .Values.litellm.enabled }}
+
+The LiteLLM proxy is deployed beside the agent as Service/{{ .Values.litellm.fullnameOverride }},
+the DNS name the base seeds as the agent's proxy URL. Its master key and the
+agent's LITELLM_API_KEY are the same Secret key ({{ .Values.litellm.masterkeySecretName }},
+{{ .Values.litellm.masterkeySecretKey }}), and provider keys reach the proxy only through
+litellm.environmentSecrets.
+{{- end }}
+{{- if not (include "agent-base.gatewayTokenConfigured" .) }}
+
+WARNING: no gateway token source is configured (gatewayAuth.existingSecret,
+extraEnv, or extraEnvFrom). The gateway refuses every non-loopback client
+without one, so the pod will never pass its probes.
+{{- end }}

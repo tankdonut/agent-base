@@ -1,0 +1,31 @@
+apiVersion: v2
+name: agent-base
+description: "agent-base on Kubernetes: the standard-agent gateway with its data and backup volumes, an immutable root filesystem, and a drain-safe shutdown; optional LiteLLM model-proxy sidecar from the upstream chart."
+home: https://github.com/tankdonut/agent-base
+sources:
+  - https://github.com/tankdonut/agent-base
+type: application
+# Every field the chart renders is GA well before this floor.
+kubeVersion: ">=1.27.0-0"
+# Chart version: bump when templates or values change.
+version: 0.1.0
+# App version tracks the image tag in the repo-root VERSION file (the date
+# tag of the newest release); tests/helm_chart_test.py asserts they match.
+appVersion: "2026.11.22"
+dependencies:
+  # The LiteLLM proxy in the shape this repo's clusters already run it
+  # (Argo CD apps in kagent-test and haf): db-less, master key from a
+  # Secret, provider keys through environmentSecrets. Upstream retired this
+  # chart in 2026-11 for one that requires PostgreSQL, which rules out the
+  # db-less sidecar shape docs/standard-agent.md prescribes.
+  #
+  # The archive is vendored under charts/ so renders need no network and the
+  # bytes live in git. No render-time command consults the lock digest — a
+  # repackaged archive under a valid Chart.lock renders and lints clean —
+  # so tests/helm_chart_test.py pins the archive's sha256 (the only
+  # byte-level guard; helm/helm#32133 tracks digest refs for OCI deps).
+  - name: litellm-helm
+    alias: litellm
+    version: 1.109.1
+    repository: oci://ghcr.io/berriai
+    condition: litellm.enabled

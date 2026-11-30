@@ -38,6 +38,7 @@ Design invariants:
 | `container/` | Base-image Python modules (entrypoint, spec loader, automations reconciler) + unittest suites |
 | `examples/` | Image-contract examples: spec golden, env contract, compose snippets, workspace skeletons |
 | `docs/` | The standard-agent contract + the deployment guide |
+| `deploy/` | Helm chart for a standard agent on Kubernetes (`deploy/helm/agent-base`): the gateway Deployment, its volumes, and the optional LiteLLM sidecar from the upstream chart |
 | `tests/` | E2E surface: real-image smoke + drain, CLI contract gate, fixtures, openclaw shim |
 | `scripts/` | `check-image-refs.sh` (release-time GHCR tag gate) |
 | `make.sh` | Task runner |
@@ -59,5 +60,8 @@ Design invariants:
   covering host prep, proxy, and platforms
 - [`examples/`](examples/): golden `spec.example.json`, `env.example`,
   compose templates, LiteLLM proxy config
+- [`deploy/helm/agent-base/README.md`](deploy/helm/agent-base/README.md):
+  installing and operating the agent on Kubernetes — storage, exposure,
+  network policy, the LiteLLM sidecar
 - [`AGENTS.md`](AGENTS.md): repo conventions for coding agents and
   contributors

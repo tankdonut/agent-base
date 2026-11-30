@@ -1,0 +1,186 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "agent-base chart values",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "image",
+    "gatewayAuth",
+    "shutdownGraceSeconds",
+    "startupProbe",
+    "persistence",
+    "service",
+    "networkPolicy",
+    "litellm"
+  ],
+  "properties": {
+    "nameOverride": { "type": "string" },
+    "fullnameOverride": { "type": "string" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "digest": {
+          "type": "string",
+          "pattern": "^$|^sha256:[a-f0-9]{64}$",
+          "description": "Immutable image digest; wins over tag when set."
+        },
+        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": { "name": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "One gateway owns the data volume; 0 stops the agent without uninstalling."
+    },
+    "gatewayAuth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["existingSecret"],
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "secretKey": { "type": "string", "minLength": 1 }
+      }
+    },
+    "shutdownGraceSeconds": { "type": "integer", "minimum": 0 },
+    "startupProbe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["periodSeconds", "failureThreshold"],
+      "properties": {
+        "periodSeconds": { "type": "integer", "minimum": 1, "maximum": 120 },
+        "failureThreshold": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["create"],
+      "properties": {
+        "create": { "type": "boolean" },
+        "annotations": { "type": "object" },
+        "name": { "type": "string" }
+      }
+    },
+    "podAnnotations": { "type": "object" },
+    "podLabels": { "type": "object" },
+    "podSecurityContext": { "type": "object" },
+    "securityContext": { "type": "object" },
+    "tmpSizeLimit": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?([EPTGMK]i?|[kMGTPE]?)$",
+      "description": "Cap on the /tmp and /home/node/.cache scratch emptyDirs."
+    },
+    "persistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["data", "backups"],
+      "properties": {
+        "data": { "$ref": "#/definitions/persistence" },
+        "backups": { "$ref": "#/definitions/persistence" }
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "port"],
+      "properties": {
+        "type": { "type": "string", "enum": ["ClusterIP", "NodePort", "LoadBalancer"] },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "annotations": { "type": "object" }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "ingressFrom": { "type": "array", "items": { "type": "object" } },
+        "egress": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "resources": { "type": "object" },
+    "nodeSelector": { "type": "object" },
+    "tolerations": { "type": "array", "items": { "type": "object" } },
+    "affinity": { "type": "object" },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": { "name": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "extraEnvFrom": { "type": "array", "items": { "type": "object" } },
+    "extraInitContainers": { "type": "array", "items": { "type": "object" } },
+    "extraVolumes": { "type": "array", "items": { "type": "object" } },
+    "extraVolumeMounts": { "type": "array", "items": { "type": "object" } },
+    "litellm": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "fullnameOverride": {
+          "const": "litellm",
+          "description": "Locked: the base seeds http://litellm:4000 as the agent's proxy URL."
+        },
+        "nameOverride": {
+          "enum": ["", "litellm"],
+          "description": "Locked beside fullnameOverride: the NetworkPolicies select the proxy pods by app.kubernetes.io/name: litellm."
+        },
+        "masterkeySecretName": { "type": "string" },
+        "masterkeySecretKey": { "type": "string", "minLength": 1 },
+        "image": {
+          "type": "object",
+          "required": ["repository"],
+          "properties": {
+            "repository": { "type": "string", "minLength": 1 },
+            "tag": { "type": "string" }
+          }
+        },
+        "service": {
+          "type": "object",
+          "required": ["port"],
+          "properties": {
+            "type": { "type": "string", "enum": ["ClusterIP", "NodePort", "LoadBalancer"] },
+            "port": {
+              "const": 4000,
+              "description": "Locked to 4000: the base seeds http://litellm:4000 as the agent's proxy URL."
+            }
+          }
+        },
+        "environmentSecrets": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "proxy_config": { "type": "object" }
+      }
+    }
+  },
+  "definitions": {
+    "persistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "size", "accessModes"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "storageClass": { "type": "string" },
+        "accessModes": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "size": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?([EPTGMK]i?|[kMGTPE]?)$" },
+        "existingClaim": { "type": "string" },
+        "annotations": { "type": "object" }
+      }
+    }
+  }
+}

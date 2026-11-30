@@ -1,0 +1,239 @@
+# Default values for the agent-base chart.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  # Defaults to the bare base image, pinned by the chart's appVersion (the
+  # newest released date tag). The base carries no spec.json and cannot
+  # boot: point this at a project image built FROM agent-base
+  # (docs/standard-agent.md Quick start). `helm install` refuses the bare
+  # base unless an AGENT_SPEC_PATH extraEnv names another spec source.
+  repository: ghcr.io/tankdonut/agent-base
+  # Empty falls back to the chart's appVersion.
+  tag: ""
+  # Immutable pin such as "sha256:..."; wins over tag when set.
+  digest: ""
+  # Date tags never move and digests are immutable, so a cached image is
+  # always the right bytes.
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# One gateway owns {data}: the state database inside is single-writer and the
+# data volume is ReadWriteOnce. 0 stops the agent without uninstalling — a
+# cold volume snapshot is the only consistent file-level backup.
+replicaCount: 1
+
+# Gateway auth. The token is root-equivalent (operator-scoped tool
+# invocation, cron, node pairing), and the gateway fails closed beyond
+# loopback without it — on Kubernetes every client, kubelet probes
+# included, is beyond loopback. Name a Secret whose secretKey holds the
+# token; the chart passes it as the env var the gateway reads natively and
+# the value never reaches the rendered manifest. features.gateway_auth:
+# true in the spec asserts the same thing at boot.
+gatewayAuth:
+  existingSecret: ""
+  secretKey: OPENCLAW_GATEWAY_TOKEN
+
+# Seconds a SIGTERM waits for the gateway and its in-flight automations
+# before the entrypoint force-kills them (AGENT_SHUTDOWN_GRACE). The pod's
+# termination grace period is derived from it (this value plus 60s), so the
+# kubelet's SIGKILL can never cut a drain short. docs/deployment.md budgets
+# 660s on Kubernetes for the 600s default.
+shutdownGraceSeconds: 600
+
+# First boot runs setup + reconcile + seed before the gateway listens, and
+# upgrade boots add a verified backup. The image's own HEALTHCHECK budgets
+# 300s; the compose playbook waits 420s to cover an upgrade boot's backup on
+# top. periodSeconds x failureThreshold must stay >= 300 (enforced at
+# render time).
+startupProbe:
+  periodSeconds: 10
+  failureThreshold: 42
+
+serviceAccount:
+  create: true
+  annotations: {}
+  # Empty defaults to the release's full name.
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  # The image's `node` user (uid/gid 1000). fsGroup hands block volumes to
+  # it where the StorageClass honors fsGroup; one that does not (local PV,
+  # hostPath) must already be owned by 1000 — README "Storage".
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+
+# The compose hardening baseline: named volumes cover every writable path
+# the base needs ({data}, /backups), so the root filesystem stays immutable
+# and the capability set empty.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# /tmp and /home/node/.cache are scratch emptyDirs that die with the pod —
+# the tmpfs of the compose baseline plus the fallback temp dir the runtime
+# creates at ~/.cache/openclaw-<uid> (proven required on a live pod). They
+# are deliberately disk-backed: Memory-backed pages count against the
+# container's memory limit, and the runtime keeps running logs under
+# /tmp/openclaw, so tmpfs scratch eats the heap budget by construction.
+# sizeLimit evicts the pod when a filesystem honors it — headroom over a
+# tight bound.
+tmpSizeLimit: 1Gi
+
+persistence:
+  data:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 5Gi
+    # Empty creates a claim named <release>-agent-base-data.
+    existingClaim: ""
+    annotations: {}
+  # Every image-version delta writes a verified archive here before it
+  # mutates a warm volume; without the volume the archives vanish with the
+  # pod.
+  backups:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 5Gi
+    existingClaim: ""
+    annotations: {}
+
+service:
+  # Keep the gateway ClusterIP: it is a bearer-auth-only surface, and remote
+  # exposure belongs behind a TLS-terminating ingress (README "Exposure").
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+# The compose two-network split. With the policy on, the gateway accepts
+# the peers listed here plus — when enabled — the LiteLLM proxy, and the
+# proxy accepts only the agent. Egress stays open unless you list rules.
+networkPolicy:
+  enabled: false
+  # Peers allowed to reach the gateway port, in NetworkPolicyPeer shape
+  # (podSelector / namespaceSelector / ipBlock).
+  ingressFrom: []
+  # Non-empty replaces open egress with exactly these rules. Include DNS
+  # (UDP and TCP 53 to the cluster resolver) or no name resolves.
+  egress: []
+
+# Limits only, like the compose baseline: Kubernetes copies each limit to
+# its request, which makes the pod Guaranteed (no CPU eviction under node
+# pressure). The compose pids ceiling has no per-pod field; it is the
+# kubelet's podPidsLimit.
+resources:
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# The base's toggles (AGENT_AUTOMATION_TRIGGERS, TELEGRAM_CHAT_ID, ...) and
+# the spec's {env:} names. Secrets belong here as secretKeyRef entries or
+# in extraEnvFrom. The chart refuses the names the contract forbids and the
+# ones it sets itself (templates/_helpers.tpl, agent-base.validate).
+extraEnv: []
+extraEnvFrom: []
+extraInitContainers: []
+extraVolumes: []
+extraVolumeMounts: []
+
+# The model-provider sidecar from the upstream litellm-helm chart, in the
+# shape this repo's clusters already run it: db-less (the master key is the
+# whole auth surface), provider keys only in the proxy's env, routing in a
+# ConfigMap. Disabled, the agent talks to whatever proxy its baked spec
+# names through models.providers.litellm.baseUrl.
+litellm:
+  enabled: false
+  # The Service must be `litellm`: the base seeds http://litellm:4000 as the
+  # agent's proxy URL unless the spec owns that path. One agent per
+  # namespace keeps the name unique — agents are not each other's trust
+  # domain. The values schema locks it.
+  fullnameOverride: litellm
+  image:
+    repository: ghcr.io/berriai/litellm
+    # The chart renders repository:tag; the version tag is the pin.
+    tag: v1.109.1
+  service:
+    type: ClusterIP
+    port: 4000
+    annotations: {}
+  # Secret holding the proxy's master key under masterkeySecretKey. The
+  # agent's LITELLM_API_KEY is read from the same key, so the pair cannot
+  # half-rotate.
+  masterkeySecretName: ""
+  masterkeySecretKey: LITELLM_MASTER_KEY
+  # Secrets the proxy loads as env. Every provider key proxy_config names
+  # as os.environ/NAME lives here and only here — never in the agent's env.
+  environmentSecrets: []
+  # Db-less: no database, no Redis.
+  db:
+    useExisting: false
+    deployStandalone: false
+  redis:
+    enabled: false
+  migrationJob:
+    enabled: false
+  serviceAccount:
+    # An account of its own, so the proxy pod carries no projected token:
+    # the chart applies `automount` only to an account it creates.
+    create: true
+    automount: false
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+  proxyConfigMap:
+    create: true
+  # Golden routing from examples/litellm/config.example.yaml; a test pins
+  # model_list and litellm_settings to it. general_settings.master_key names
+  # the env var the chart injects from masterkeySecretName.
+  proxy_config:
+    model_list:
+      - model_name: glm-5.3-flash
+        litellm_params:
+          model: zai/glm-5.3-flash
+          api_key: os.environ/ZAI_API_KEY
+      - model_name: glm-5.2
+        litellm_params:
+          model: zai/glm-5.2
+          api_key: os.environ/ZAI_API_KEY
+      - model_name: claude-opus-4-6
+        litellm_params:
+          model: anthropic/claude-opus-4-6
+          api_key: os.environ/ANTHROPIC_API_KEY
+    general_settings:
+      master_key: os.environ/PROXY_MASTER_KEY
+    litellm_settings:
+      drop_params: true
+  resources:
+    limits:
+      cpu: "1"
+      memory: 1Gi

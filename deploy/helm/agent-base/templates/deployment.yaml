@@ -1,0 +1,159 @@
+{{- include "agent-base.validate" . -}}
+{{- $data := .Values.persistence.data -}}
+{{- $backups := .Values.persistence.backups -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agent-base.fullname" . }}
+  labels:
+    {{- include "agent-base.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  {{- if or $data.enabled $data.existingClaim $backups.enabled $backups.existingClaim }}
+  # A ReadWriteOnce volume cannot attach to the old and new pod at once, so
+  # a rolling update would wait on a pod that still holds it.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "agent-base.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-base.labels" . | nindent 8 }}
+        app.kubernetes.io/component: agent
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "agent-base.serviceAccountName" . }}
+      # The agent never calls the Kubernetes API, so it carries no projected
+      # token; and it takes no Service-link env vars (LITELLM_SERVICE_HOST,
+      # ...) that would appear and vanish as sibling Services come and go —
+      # its environment contract is explicit.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.extraInitContainers }}
+      initContainers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: agent
+          image: {{ include "agent-base.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: gateway
+              protocol: TCP
+              containerPort: {{ include "agent-base.gatewayPort" . }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            {{- include "agent-base.env" . | trim | nindent 12 }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /home/node/.openclaw
+            - name: backups
+              mountPath: /backups
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /home/node/.cache
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: gateway
+            periodSeconds: {{ .Values.startupProbe.periodSeconds }}
+            timeoutSeconds: 5
+            failureThreshold: {{ .Values.startupProbe.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: gateway
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            # The image HEALTHCHECK, translated: 30s interval, 10s timeout,
+            # three retries.
+            httpGet:
+              path: /healthz
+              port: gateway
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: data
+          {{- if $data.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $data.existingClaim }}
+          {{- else if $data.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "agent-base.fullname" . }}-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: backups
+          {{- if $backups.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $backups.existingClaim }}
+          {{- else if $backups.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "agent-base.fullname" . }}-backups
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.tmpSizeLimit }}
+        # The runtime keeps a fallback temp dir at ~/.cache/openclaw-<uid>,
+        # which it creates even on a read-only root filesystem — verified on
+        # a live pod: without this mount the warn-never-raise reconcile
+        # cannot write config, silently skips gateway.bind=lan, and the
+        # gateway stays loopback-only and unreachable through a Service.
+        # Both scratch dirs are disk-backed: Memory-backed emptyDir pages
+        # count against the container's memory limit, and the runtime keeps
+        # running logs under /tmp/openclaw.
+        - name: cache
+          emptyDir:
+            sizeLimit: {{ .Values.tmpSizeLimit }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ include "agent-base.terminationGracePeriodSeconds" . }}

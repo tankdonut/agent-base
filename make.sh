@@ -24,7 +24,8 @@ usage() {
 Usage: ./make.sh <target>
 
 Targets:
-  test    Run container module tests (python3 -m unittest discover container)
+  test    Run the container module tests and the Helm chart gate
+          (python3 -m unittest discover -s container, then the chart suite)
   lint    Run pre-commit on all files
   smoke   Build the smoke image: fixture boots + graceful-shutdown drain
           (python3 tests/smoke_test.py; SMOKE_ENGINE overrides engine detection)
@@ -43,6 +44,8 @@ target=${1:-help}
 case $target in
   test)
     python3 -m unittest discover -s container
+    # The chart gate skips its renders without helm or PyYAML on the host.
+    python3 -m unittest discover -s tests -p "helm_chart_test.py"
     ;;
   lint)
     pre-commit run --all-files

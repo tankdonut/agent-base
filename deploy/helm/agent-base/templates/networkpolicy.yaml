@@ -1,0 +1,74 @@
+{{- $litellm := .Values.litellm.enabled -}}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agent-base.fullname" . }}
+  labels:
+    {{- include "agent-base.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "agent-base.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: agent
+  policyTypes:
+    - Ingress
+    {{- if .Values.networkPolicy.egress }}
+    - Egress
+    {{- end }}
+  ingress:
+    {{- if not (or .Values.networkPolicy.ingressFrom $litellm) }}
+    []
+    {{- end }}
+    {{- if .Values.networkPolicy.ingressFrom }}
+    - from:
+        {{- toYaml .Values.networkPolicy.ingressFrom | nindent 8 }}
+      # The agent exposes exactly one port; listed peers reach the gateway,
+      # nothing else on the pod.
+      ports:
+        - protocol: TCP
+          port: {{ include "agent-base.gatewayPort" . }}
+    {{- end }}
+    {{- if $litellm }}
+    # The proxy reaches the gateway over the compose model-net; the gateway
+    # stays token-gated on every interface.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: litellm
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ include "agent-base.gatewayPort" . }}
+    {{- end }}
+  {{- with .Values.networkPolicy.egress }}
+  egress:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- if and .Values.networkPolicy.enabled $litellm }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agent-base.fullname" . }}-litellm
+  labels:
+    {{- include "agent-base.labels" . | nindent 4 }}
+spec:
+  # model-net: the proxy is reachable by its agent and nothing else.
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: litellm
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "agent-base.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: agent
+      ports:
+        - protocol: TCP
+          port: {{ .Values.litellm.service.port }}
+{{- end }}
