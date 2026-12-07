@@ -12,4 +12,4 @@ hadolint 2.15.1
 markdownlint-cli2 0.24.2
 # markdownlint-cli2's hook env builds its own node (language_version in
 # .pre-commit-config.yaml); this pin mirrors it so direct CLI runs match.
-nodejs 26.13.1
+nodejs 26.14.0
