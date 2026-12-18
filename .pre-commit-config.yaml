@@ -53,7 +53,7 @@ repos:
         files: ^(deploy/helm/agent-base/.*|tests/helm_chart_test\.py|VERSION|examples/litellm/config\.example\.yaml|container/Dockerfile)$
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       - id: ruff
         args: [--fix]
