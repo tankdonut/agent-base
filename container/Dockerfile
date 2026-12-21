@@ -9,11 +9,11 @@
 # automations/), and seed content (to /opt/seed/{workspace,skills,docs}).
 # All boot logic lives in the entrypoint — see docs/standard-agent.md.
 
-# Pinned to the exact tag both source agents build from (node:24-bookworm-
+# Pinned to the exact tag both source agents build from (node:24-trixie-
 # slim, USER node uid 1000, tini, openclaw CLI, gateway :18789) — and by
 # manifest digest: upstream tags are mutable, digest pinning keeps rebuilds
 # bit-reproducible (Renovate digest PRs keep it current).
-FROM ghcr.io/openclaw/openclaw:2026.11.3@sha256:e73f689d663567f0fe3c5a85c54beb3e102dc21f0814bf375e9039ee2d2df51b
+FROM ghcr.io/openclaw/openclaw:2026.12.16@sha256:66683153cbaeca24ef0ffcacffd189b4a106747830ef6ee3bf5a7d7a53588dfa
 
 # Image version (OCI label + io.agent.base.version); date-tag default.
 # Promoted to ENV so the entrypoint's upgrade-backup phase can detect
@@ -28,9 +28,11 @@ ENV AGENT_BASE_VERSION=${AGENT_BASE_VERSION}
 USER 0:0
 
 # --- Python (for the spec-driven entrypoint) ---
-# The OpenClaw base is node:24-bookworm-slim (Debian, no Python). python3
-# alone is enough: the container/ modules are stdlib-only by contract
-# (AGENTS.md) — no pip, no venv, nothing to pin beyond the distro.
+# The trixie OpenClaw base already ships python3; the apt line keeps that
+# an explicit contract of THIS image rather than an upstream side effect
+# (the HEALTHCHECK below depends on it). python3 alone is enough: the
+# container/ modules are stdlib-only by contract (AGENTS.md) — no pip, no
+# venv, nothing to pin beyond the distro.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 \
@@ -39,8 +41,10 @@ RUN apt-get update \
 # --- GitHub CLI (gh), for the gh-auth boot phase ---
 # entrypoint.authenticate_gh runs `gh auth login --with-token` from
 # AGENT_GIT_TOKEN on every boot when the spec enables features.gh_auth.
-# Debian bookworm ships no gh package, hence the cli.github.com apt repo
-# and its keyring steps.
+# Debian bookworm shipped no gh package, hence the cli.github.com apt repo
+# and its keyring steps; the recipe stays on that first-party repo now that
+# the base is trixie (which does package gh), so the CLI tracks GitHub's
+# releases rather than the distro's.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates \
@@ -88,7 +92,7 @@ RUN mkdir -p /opt/agent/automations /opt/agent/scripts /opt/seed/workspace /opt/
 LABEL org.opencontainers.image.title="agent-base" \
       org.opencontainers.image.description="Standard OpenClaw agent base image: spec-driven entrypoint, config/MCP/plugin reconciliation, content seeding" \
       org.opencontainers.image.version="${AGENT_BASE_VERSION}" \
-      org.opencontainers.image.base.name="ghcr.io/openclaw/openclaw:2026.11.3" \
+      org.opencontainers.image.base.name="ghcr.io/openclaw/openclaw:2026.12.16" \
       io.agent.spec-version="1" \
       io.agent.base.version="${AGENT_BASE_VERSION}"
 

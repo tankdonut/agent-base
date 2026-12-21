@@ -300,6 +300,21 @@ safe in two ways:
    lives in agent-writable `{data}`. Without it, drift surfaces as a
    per-boot warning (`MCP server '<name>' registered but not in spec`)
    for anything registered that no spec entry accounts for.
+3. **Heal config the runtime outgrew.** A value the base seeded can turn
+   wrong under a newer pinned runtime with no spec change. The known
+   case: images on the 2026.11.3 base seeded `plugins.allow` without
+   `memory-core`, and the 2026.12.16 runtime makes `openclaw memory ...`
+   a command owned by that bundled plugin, gated by a nonempty allowlist.
+   On upgrade the entrypoint widens a stored allowlist that still
+   contains every name of that earlier seed — the runtime's doctor
+   appends bundled names to it during upgrade prep, so byte equality is
+   not the test — and never narrows it; `plugins.entries.<name>.enabled=
+   false` or `plugins.deny` opts a bundled name out. Any other list
+   missing it is only warned about.
+   The reverse direction stays the operator's: spec `config` entries the
+   runtime retired are rejected by the CLI and warn on every boot until
+   removed from the spec — `agents.defaults.heartbeat.*` moved to
+   Automations in openclaw 2026.11.5 and is now an unrecognized key.
 
 ### Release provenance
 
@@ -351,7 +366,7 @@ and every error message starts with the JSON path of the offending node
 | `presets` | name → list of config entries | Named groups spliced into `config` in place via `{"include": ...}`. Names are `lowercase-identifier-ish`. Fail-closed: unknown names, nesting (include inside a preset), and malformed shapes are load errors. Spliced entries behave identically to inline ones (templating, guard deferral, split_csv). |
 | `channels` | `type`, `use_env` | `type` required. `use_env` (default `true`) feeds the channel credentials from the environment; the pinned CLI (2026.10+) validates them at add time, so a missing credential aborts first boot with the env var named by the CLI. |
 | `mcp_servers` | `name`, `command` or `url`, `args`, `env`, `headers`, `no_probe`, `timeout`, `if_env`, `config`, `auth`, `oauth`, `transport` | Exactly one of `command` (local stdio) and `url` (remote HTTP); specifying both or neither is an error. See [mcp_servers entries](#mcp_servers-entries). |
-| `plugins` | `name`, `source` | `source` absent means install `name` from the registry; present means a local plugin directory and must be an absolute path. On reconcile the base seeds `plugins.allow` (its first-boot plugin snapshot ∪ the spec's plugin names, e.g. `["llama-cpp"]` for a plugin-less spec) when neither an existing config value nor an env-active spec entry owns the path, so the gateway's empty-allowlist warning ("discovered non-bundled plugins may auto-load") never fires for an unconfigured consumer. An operator-provided list is never clobbered. |
+| `plugins` | `name`, `source` | `source` absent means install `name` from the registry; present means a local plugin directory and must be an absolute path. On reconcile the base seeds `plugins.allow` when neither an existing config value nor an env-active spec entry owns the path — its first-boot plugin snapshot ∪ the spec's plugin names ∪ the bundled plugins whose CLI commands the base drives (`memory-core`: a nonempty allowlist also gates bundled plugin commands, so omitting it refuses `openclaw memory ...`), e.g. `["llama-cpp", "memory-core"]` for a plugin-less spec — so the gateway's empty-allowlist warning ("discovered non-bundled plugins may auto-load") never fires for an unconfigured consumer. An operator-provided list is never clobbered; the one exception recognizes the base's own earlier seed (a list still containing every name of snapshot ∪ spec names — the runtime's doctor appends bundled names to it during upgrade prep) and widens it in place, never narrowing. `plugins.entries.<name>.enabled=false` or `plugins.deny` is the operator's off-switch for a bundled name. Any other nonempty list that omits `memory-core` warns on every boot — the memory reindex is refused under it. |
 | `features` | `gh_auth`, `gateway_auth`, `plugin_prune`, `mcp_prune` | All default `false`. See [features](#features). |
 
 ### Templating

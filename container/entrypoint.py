@@ -331,7 +331,7 @@ def guard_satisfied(if_env: tuple[str, ...], env: Mapping[str, str]) -> bool:
 
 
 def _runtime_version() -> str | None:
-    """The openclaw runtime's own version (e.g. '2026.11.3'), best-effort:
+    """The openclaw runtime's own version (e.g. '2026.12.16'), best-effort:
     None when the CLI will not run or names no version."""
     result = run("openclaw", "--version", check=False, capture=True, timeout=30.0)
     if result is None or result.returncode != 0:
@@ -646,40 +646,98 @@ def _seed_agents_default_models(spec: Spec, env: Mapping[str, str]) -> None:
 
 PLUGINS_ALLOW_PATH = "plugins.allow"
 
+# Bundled plugins whose CLI surface the entrypoint itself drives. `openclaw
+# memory ...` is owned by the bundled `memory-core` plugin (the other 22
+# command paths the entrypoint emits are core commands; verified against the
+# pinned runtime's help for each), and a NONEMPTY plugins.allow gates bundled
+# plugin commands too: with `memory-core` omitted every `openclaw memory`
+# call exits 1 — `"memory" is not a plugin; it is a command provided by the
+# "memory-core" plugin. Add "memory-core" to plugins.allow` — so the reindex
+# phase fails and memory_search stays offline. Named explicitly: the
+# allowlist has no wildcard, and an empty footprint still seeds nothing (an
+# allowlist of only bundled names would restrict without benefit).
+BASE_BUNDLED_PLUGINS = ("memory-core",)
+
+
+def _base_plugin_footprint(spec: Spec) -> set[str] | None:
+    """Plugin names the base itself put there: the first-boot snapshot
+    ({data}/agent-managed-plugins) plus the spec's plugin names — the set
+    earlier images seeded verbatim as plugins.allow. None when the snapshot
+    is missing or malformed (pre-marker volume, failed first boot): the
+    base's ownership of a stored allowlist cannot be proven then."""
+    try:
+        snapshot = json.loads((data_dir() / "agent-managed-plugins").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(snapshot, list):
+        return None
+    return {name for name in snapshot if isinstance(name, str)} | {
+        plugin.name for plugin in spec.plugins
+    }
+
+
+def _plugin_switched_off(config: dict | None, name: str) -> bool:
+    """The operator's explicit off-switches for a plugin: plugins.deny, or
+    plugins.entries.<name>.enabled=false — the runtime's own documented way
+    to keep a bundled plugin out without notices."""
+    if config is None:
+        return False
+    deny = lookup_config_path(config, "plugins.deny")
+    if isinstance(deny, list) and name in deny:
+        return True
+    return lookup_config_path(config, f"plugins.entries.{name}.enabled") is False
+
 
 def _seed_plugins_allow(spec: Spec, env: Mapping[str, str]) -> None:
     """Seed plugins.allow from the base's own plugin footprint so the
     gateway's empty-allowlist warning ("discovered non-bundled plugins
     may auto-load") never fires for a consumer that did not configure
-    one. Seeded once: any existing plugins.allow — or an env-active spec
-    entry for it — is the operator's and is never clobbered. The seed is
-    the first-boot base-plugin snapshot ({data}/agent-managed-plugins)
-    plus the spec's own plugin names; no snapshot (pre-marker volume or
-    failed first boot) seeds nothing, mirroring the plugin orphan
-    report's disable rule. Failures warn via config_set and never
-    raise."""
+    one. Seeded once with the footprint plus the BASE_BUNDLED_PLUGINS the
+    operator has not switched off: any env-active spec entry for the path
+    is the operator's and is never clobbered; no snapshot (pre-marker
+    volume or failed first boot) seeds nothing, mirroring the plugin
+    orphan report's disable rule.
+
+    Images that predate the plugin-owned memory command seeded the
+    footprint alone, which now locks `openclaw memory` out. A stored
+    allowlist that still contains that whole footprint is widened in
+    place with the bundled names — never narrowed, so whatever the
+    runtime's doctor or the operator added on top survives. A nonempty
+    list missing a bundled name for any other reason warns and stays
+    untouched. Failures warn via config_set and never raise."""
     if any(
         entry.path == PLUGINS_ALLOW_PATH and entry.env_guard_satisfied(env)
         for entry in spec.config_entries
     ):
         return
     config = read_openclaw_config()
-    if config is not None and lookup_config_path(config, PLUGINS_ALLOW_PATH) is not _MISSING:
+    footprint = _base_plugin_footprint(spec)
+    bundled = {p for p in BASE_BUNDLED_PLUGINS if not _plugin_switched_off(config, p)}
+    current: object = _MISSING if config is None else lookup_config_path(config, PLUGINS_ALLOW_PATH)
+    if current is _MISSING:
+        if not footprint:
+            return
+        allow = sorted(footprint | bundled)
+        log(f"Seeding plugins.allow with the base default ({', '.join(allow)})")
+        config_set(PLUGINS_ALLOW_PATH, json.dumps(allow), "--strict-json")
         return
-    try:
-        snapshot = json.loads((data_dir() / "agent-managed-plugins").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    if not isinstance(current, list) or not all(isinstance(item, str) for item in current):
         return
-    if not isinstance(snapshot, list):
+    missing = sorted(bundled.difference(current))
+    if not missing:
         return
-    allow = sorted(
-        {name for name in snapshot if isinstance(name, str)}
-        | {plugin.name for plugin in spec.plugins}
-    )
-    if not allow:
-        return
-    log(f"Seeding plugins.allow with the base default ({', '.join(allow)})")
-    config_set(PLUGINS_ALLOW_PATH, json.dumps(allow), "--strict-json")
+    if current and footprint is not None and footprint <= set(current):
+        widened = sorted(set(current) | set(missing))
+        names = ", ".join(missing)
+        log(f"Widening the base-seeded plugins.allow with {names} (plugin-owned commands)")
+        config_set(PLUGINS_ALLOW_PATH, json.dumps(widened), "--strict-json")
+    elif current:
+        warn(
+            f"{PLUGINS_ALLOW_PATH} omits {', '.join(repr(name) for name in missing)} — a nonempty "
+            "allowlist also gates bundled plugin commands on this runtime, so "
+            "`openclaw memory ...` is refused and the memory reindex fails; add it, "
+            "or unset the key to let the base seed it"
+        )
 
 
 def _mcp_listing_names() -> set[str] | None:

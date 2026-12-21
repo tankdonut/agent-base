@@ -3114,7 +3114,10 @@ class PluginsAllowSeed(EntrypointTestCase):
     gateway's empty-allowlist warning ("discovered non-bundled plugins
     may auto-load") never fires for consumers that did not configure one.
     Anything the operator already owns — a stored value or an env-active
-    spec entry — is never clobbered."""
+    spec entry — is never clobbered. The seed also names the bundled
+    plugins whose CLI commands the entrypoint drives (memory-core: a
+    nonempty allowlist gates bundled plugin commands), and an allowlist
+    that is exactly an earlier image's seed is widened in place."""
 
     def _write_plugin_marker(self, payload: str) -> None:
         self.data.mkdir(parents=True, exist_ok=True)
@@ -3122,6 +3125,9 @@ class PluginsAllowSeed(EntrypointTestCase):
 
     def _allow_calls(self) -> list[list[str]]:
         return self.calls_with("openclaw", "config", "set", "plugins.allow")
+
+    def _seed(self, spec: entrypoint.Spec) -> tuple[str, str]:
+        return self.capture(lambda: entrypoint.reconcile_config(spec, os.environ))
 
     def test_seeds_from_snapshot_union_spec_plugins(self) -> None:
         self._write_plugin_marker('["llama-cpp"]')
@@ -3136,13 +3142,17 @@ class PluginsAllowSeed(EntrypointTestCase):
                     "config",
                     "set",
                     "plugins.allow",
-                    '["grow-approval-gate", "llama-cpp"]',
+                    '["grow-approval-gate", "llama-cpp", "memory-core"]',
                     "--strict-json",
                 ]
             ],
             self._allow_calls(),
         )
-        self.assertIn("Seeding plugins.allow", out)
+        self.assertIn(
+            "Seeding plugins.allow with the base default "
+            "(grow-approval-gate, llama-cpp, memory-core)",
+            out,
+        )
 
     def test_existing_allow_is_never_clobbered(self) -> None:
         self._write_plugin_marker('["llama-cpp"]')
@@ -3167,18 +3177,133 @@ class PluginsAllowSeed(EntrypointTestCase):
         spec_dict["config"] = [{"path": "plugins.allow", "value": ["x"], "if_env": ["NEVER_SET"]}]
         spec = self.load_spec_with(spec_dict)
         self.capture(lambda: entrypoint.reconcile_config(spec, os.environ))
-        self.assertEqual('["llama-cpp"]', self._allow_calls()[-1][4])
+        self.assertEqual('["llama-cpp", "memory-core"]', self._allow_calls()[-1][4])
 
     def test_no_snapshot_seeds_nothing(self) -> None:
         spec = self.load_default_spec()
-        self.capture(lambda: entrypoint.reconcile_config(spec, os.environ))
+        out, err = self.capture(lambda: entrypoint.reconcile_config(spec, os.environ))
         self.assertEqual([], self._allow_calls())
+        self.assertEqual("", err)
 
     def test_empty_snapshot_and_no_spec_plugins_seeds_nothing(self) -> None:
+        # An allowlist of only bundled names would restrict without benefit.
         self._write_plugin_marker("[]")
         spec = self.load_default_spec()
-        self.capture(lambda: entrypoint.reconcile_config(spec, os.environ))
+        out, err = self.capture(lambda: entrypoint.reconcile_config(spec, os.environ))
         self.assertEqual([], self._allow_calls())
+        self.assertEqual("", err)
+
+    def _write_plugins(self, plugins: dict[str, object]) -> None:
+        self.write_openclaw_config(json.dumps({"plugins": plugins}))
+
+    def _write_allow(self, allow: list[object]) -> None:
+        self._write_plugins({"allow": allow})
+
+    def test_legacy_base_seed_is_widened_in_place(self) -> None:
+        # An image that predated the plugin-owned memory command seeded
+        # the footprint alone; that list is still the base's own.
+        self._write_plugin_marker('["llama-cpp"]')
+        self._write_allow(["llama-cpp"])
+        out, err = self._seed(self.load_default_spec())
+        self.assertEqual(
+            [
+                [
+                    "openclaw",
+                    "config",
+                    "set",
+                    "plugins.allow",
+                    '["llama-cpp", "memory-core"]',
+                    "--strict-json",
+                ]
+            ],
+            self._allow_calls(),
+        )
+        self.assertIn("Widening the base-seeded plugins.allow with memory-core", out)
+        self.assertEqual("", err)
+
+    def test_seed_extended_on_top_is_widened_never_narrowed(self) -> None:
+        # Upgrade path as observed: the runtime's own doctor appends bundled
+        # names to the stored seed before the entrypoint reconciles, so
+        # byte equality is not the ownership test — containment is.
+        self._write_plugin_marker('["zai", "llama-cpp"]')
+        self._write_allow(["llama-cpp", "zai", "skill-workshop", "telegram"])
+        out, err = self._seed(self.load_default_spec())
+        self.assertEqual(
+            '["llama-cpp", "memory-core", "skill-workshop", "telegram", "zai"]',
+            self._allow_calls()[-1][4],
+        )
+        self.assertEqual(1, len(self._allow_calls()))
+        self.assertIn("Widening the base-seeded plugins.allow with memory-core", out)
+        self.assertEqual("", err)
+
+    def test_seed_match_ignores_order_and_includes_spec_plugins(self) -> None:
+        self._write_plugin_marker('["llama-cpp"]')
+        spec_dict = copy.deepcopy(MINIMAL_SPEC)
+        spec_dict["plugins"] = [{"name": "grow-approval-gate"}]
+        self._write_allow(["llama-cpp", "grow-approval-gate"])
+        self._seed(self.load_spec_with(spec_dict))
+        self.assertEqual(
+            '["grow-approval-gate", "llama-cpp", "memory-core"]', self._allow_calls()[-1][4]
+        )
+
+    def test_operator_dropped_a_base_plugin_warns_and_is_kept(self) -> None:
+        self._write_plugin_marker('["llama-cpp", "zai"]')
+        self._write_allow(["zai"])
+        _out, err = self._seed(self.load_default_spec())
+        self.assertEqual([], self._allow_calls())
+        self.assertIn("plugins.allow omits 'memory-core'", err)
+
+    def test_switched_off_bundled_plugin_is_neither_added_nor_warned(self) -> None:
+        # The runtime's documented way to keep a bundled plugin out.
+        for off_switch in (
+            {"entries": {"memory-core": {"enabled": False}}},
+            {"deny": ["memory-core"]},
+        ):
+            with self.subTest(off_switch=off_switch):
+                self.calls.clear()
+                self._write_plugin_marker('["llama-cpp"]')
+                self._write_plugins({"allow": ["llama-cpp"], **off_switch})
+                _out, err = self._seed(self.load_default_spec())
+                self.assertEqual([], self._allow_calls())
+                self.assertEqual("", err)
+
+    def test_fresh_seed_skips_a_switched_off_bundled_plugin(self) -> None:
+        self._write_plugin_marker('["llama-cpp"]')
+        self._write_plugins({"entries": {"memory-core": {"enabled": False}}})
+        self._seed(self.load_default_spec())
+        self.assertEqual('["llama-cpp"]', self._allow_calls()[-1][4])
+
+    def test_already_widened_seed_is_left_alone(self) -> None:
+        self._write_plugin_marker('["llama-cpp"]')
+        self._write_allow(["llama-cpp", "memory-core"])
+        _out, err = self._seed(self.load_default_spec())
+        self.assertEqual([], self._allow_calls())
+        self.assertEqual("", err)
+
+    def test_operator_allow_missing_memory_core_warns_and_is_kept(self) -> None:
+        self._write_plugin_marker('["llama-cpp"]')
+        self._write_allow(["custom"])
+        _out, err = self._seed(self.load_default_spec())
+        self.assertEqual([], self._allow_calls())
+        self.assertIn("plugins.allow omits 'memory-core'", err)
+        self.assertIn("`openclaw memory ...` is refused", err)
+
+    def test_allow_without_snapshot_is_not_proven_base_owned(self) -> None:
+        # Same list an earlier image seeded, but no snapshot to prove it.
+        self._write_allow(["llama-cpp"])
+        _out, err = self._seed(self.load_default_spec())
+        self.assertEqual([], self._allow_calls())
+        self.assertIn("plugins.allow omits 'memory-core'", err)
+
+    def test_empty_or_non_list_allow_is_left_alone(self) -> None:
+        self._write_plugin_marker('["llama-cpp"]')
+        for allow in ([], "llama-cpp", ["llama-cpp", 7]):
+            with self.subTest(allow=allow):
+                self.calls.clear()
+                self._write_allow(allow)
+                _out, err = self._seed(self.load_default_spec())
+                self.assertEqual([], self._allow_calls())
+                self.assertEqual("", err)
 
 
 class AgentsModelsAllowlistSeed(EntrypointTestCase):

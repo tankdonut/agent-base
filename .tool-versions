@@ -1,8 +1,8 @@
 # asdf pins — latest versions installed locally.
 #
-# python: local dev on the newest CPython; the 3.11 image floor is
-# enforced by the CI matrix (.github/workflows/ci.yml) and the bookworm
-# image (container/Dockerfile), not by the local pin.
+# python: local dev on the newest CPython; the 3.11 floor is enforced by
+# the CI matrix (.github/workflows/ci.yml), not by the local pin (the
+# trixie image ships python 3.13).
 # Lint tools mirror the pre-commit revs in .pre-commit-config.yaml so
 # direct CLI runs match ./make.sh lint. ruff stays unpinned here: it runs
 # only inside pre-commit's managed env (rev v0.15.21).
