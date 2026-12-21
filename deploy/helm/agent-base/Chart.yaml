@@ -11,7 +11,7 @@ kubeVersion: ">=1.27.0-0"
 version: 0.1.0
 # App version tracks the image tag in the repo-root VERSION file (the date
 # tag of the newest release); tests/helm_chart_test.py asserts they match.
-appVersion: "2026.11.22"
+appVersion: "2026.12.21"
 dependencies:
   # The LiteLLM proxy in the shape this repo's clusters already run it
   # (Argo CD apps in kagent-test and haf): db-less, master key from a
