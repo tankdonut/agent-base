@@ -48,7 +48,7 @@ repos:
         name: helm chart (lint + render tests)
         entry: python3 -m unittest discover -s tests -p "helm_chart_test.py"
         language: python
-        additional_dependencies: [pyyaml==6.0.4]
+        additional_dependencies: [pyyaml==6.0.5]
         pass_filenames: false
         files: ^(deploy/helm/agent-base/.*|tests/helm_chart_test\.py|VERSION|examples/litellm/config\.example\.yaml|container/Dockerfile)$
 
